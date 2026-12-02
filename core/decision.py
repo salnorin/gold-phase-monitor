@@ -69,11 +69,13 @@ HARD_MARKERS = ("خواب", "توقف خودکار", "استراحت", "نوسا
 
 def _from_row(r, m, feat, cfg, market, provisional, rr=None):
     oc = cfg.organism
+    from core.paper import CostModel, fit_stop
     atr = float(feat["ATR"].iloc[-1])
     d = {"LONG": 1, "SHORT": -1}.get(r.action, 0)
     entry = float(r.close)
     stop_d = atr * oc.stop_atr_mult
     tgt_d = stop_d * rr if rr else atr * oc.target_atr_mult
+    stop_d, tgt_d = fit_stop(entry, stop_d, tgt_d, CostModel(leverage=cfg.leverage, bar_hours=cfg.bar_hours))
     step = pd.Timedelta(minutes=int(round(cfg.bar_hours * 60)))
     state, why = market
     asleep = state != "open"

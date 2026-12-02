@@ -88,5 +88,6 @@ def queue_forced(acc, cfg, dec, action):
     """ورود اجباری وقتی کندل جدیدی نیامده: در Open کندل بعد (SL/TP بر اساس ATR در همان لحظه)."""
     c = dec.confirmed or dec
     if acc.state["position"] is None and not acc.state.get("pending"):
+        pre = acc.state.get("nmda_pre") or {}
         acc.state["pending"] = [1 if action == "LONG" else -1, float(min(cfg.max_risk, cfg.base_risk)),
-                                float(max(c.P_bull, c.P_bear)), "forced"]
+                                float(max(c.P_bull, c.P_bear)), "forced", pre.get("votes"), pre.get("strategy")]

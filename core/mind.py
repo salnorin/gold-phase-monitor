@@ -38,6 +38,7 @@ class MindConfig:
     max_drawdown: float = 0.10
     dd_rest_bars: int = 96
     vol_rest_ratio: float = 2.0
+    extremophile: bool = False       # True: در طوفان نمی‌خوابد؛ اهرم همان ۲۰ می‌ماند
     whale_volume: float = 3.0
     whale_range_atr: float = 3.0
     whale_caution_bars: int = 6
@@ -65,6 +66,9 @@ def capital_mind_config(cap=None, **overrides) -> MindConfig:
     cap = cap or paper_capital()
     kw = dict(start_equity=cap.usd, capital_cap=cap.usd, kill_equity=cap.stop_usd, max_risk=MAX_RISK_PER_TRADE)
     kw.update(overrides)
+    import os
+    if os.getenv("GOLD_EXTREMOPHILE") == "1" and "extremophile" not in overrides:
+        kw["extremophile"] = True
     return MindConfig(**kw)
 
 
@@ -303,7 +307,7 @@ class Mind:
             elif not row.get("Market_Open", is_market_open(t)): hard = "بازار بسته / اولین کندل پس از بازگشایی → خواب"
             elif self.equity <= max(0.0, c.kill_equity): hard = f"توقف خودکار: آب‌میوه ≤ {c.kill_equity:g}"
             elif i < rest_until: hard = "استراحت اجباری (حد ضرر/افت سرمایه)"
-            elif row["Vol_Ratio"] > c.vol_rest_ratio: hard = "نوسان بیش از ۲ برابر عادی → استراحت"
+            elif (not c.extremophile) and row["Vol_Ratio"] > c.vol_rest_ratio: hard = "نوسان بیش از ۲ برابر عادی → استراحت"
             elif i < caution_until: hard = "احتیاط: ردپای نهنگ"
             elif row["Oxygen"] < row.get("Low_Oxygen_Thr", c.low_oxygen): hard = "اکسیژن (نقدینگی) کم"
             else:   # انگیزه فقط وقتی هیچ حدی فعال نیست، و حداکثر ۰٫۰۵ آستانه را نرم می‌کند

@@ -63,6 +63,14 @@ class LivePaperAccount:
         tmp.write_text(json.dumps(self.state, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
         tmp.replace(self.path)
 
+    def _emit_last(self):
+        """اعلان محلی برای تلگرام؛ خطا نباید معامله را خراب کند."""
+        try:
+            from core.notify import emit_from_account
+            emit_from_account(self)
+        except Exception:
+            pass
+
     def mirror_sqlite(self, db=None):
         """آینه‌ی معاملات بسته در SQLite (برای core.recorder)؛ تکراری‌ها نادیده."""
         db = Path(db) if db else self.path.with_suffix(".sqlite")
@@ -71,7 +79,7 @@ class LivePaperAccount:
                     " stop REAL, target REAL, confidence REAL, reason TEXT, pnl REAL, R REAL, energy REAL,"
                     " PRIMARY KEY (entry_time, direction))")
         if "exec_by" not in [r[1] for r in con.execute("PRAGMA table_info(trades)")]:
-            con.execute("ALTER TABLE trades ADD COLUMN exec_by TEXT")       # organism | prob | forced
+            con.execute("ALTER TABLE trades ADD COLUMN exec_by TEXT")       # organism | prob | forced | daily
         q = f"INSERT OR IGNORE INTO trades ({', '.join(TRADE_COLS)}) VALUES ({', '.join('?' * len(TRADE_COLS))})"
         for t in self.state["trades"]:
             con.execute(q, [t.get(k) for k in TRADE_COLS])
@@ -155,8 +163,13 @@ class LivePaperAccount:
                                          entry=round(P.entry, 2), exit=round(P.exit, 2), stop=round(P.stop, 2),
                                          target=round(P.target, 2), confidence=meta.get("confidence"), reason=P.reason,
                                          pnl=round(P.pnl, 2), R=round(P.r_multiple, 2), energy=round(P.energy, 4),
-                                         exec_by=meta.get("exec_by") or "organism"))
-        self.state["last_event"] = dict(kind="closed", reason=P.reason, time=str(t), pnl=round(P.pnl, 2))
+                                         exec_by=meta.get("exec_by") or "organism",
+                                         votes=meta.get("votes") or None, strategy=meta.get("strategy") or None))
+        trade = self.state["trades"][-1]
+        self.state["last_event"] = dict(kind="closed", reason=P.reason, time=str(t), pnl=round(P.pnl, 2),
+                                        direction=trade["direction"], entry=trade["entry"], exit=trade["exit"],
+                                        R=trade["R"], exec_by=trade["exec_by"], equity=round(self.state["equity"], 2))
+        self._emit_last()
 
     def update(self, feat: pd.DataFrame, journal: pd.DataFrame, awake: bool, signal=None, signal_tag=None):
         """feat/journal: خروجی Mind روی کندل‌های بسته‌شده (همان اجرای تصمیم یگانه).
@@ -180,23 +193,34 @@ class LivePaperAccount:
                 self._record(P, t)
                 pos = None
             self.state["pending_close"] = False
-            # ۱) ورود در Open این کندل
+            # ۱) ورود در Open این کندل — حداکثر یک معاملهٔ جدید در هر روز برلین
             if self.state["pending"] and pos is None and mopen:
-                d, risk, conf, tag = (self.state["pending"] + [None, None])[:4]
-                atr = float(atr_prev.loc[t])
-                usable = min(self.state["equity"], c.capital_cap) if c.capital_cap > 0 else self.state["equity"]
-                stop_d = atr * oc.stop_atr_mult
-                tgt_d = stop_d * self.rr if self.fixed_risk_usd else atr * oc.target_atr_mult
-                if self.fixed_risk_usd:
-                    risk = self.fixed_risk_usd / usable if usable > 0 else 0.0
-                p = open_position(cm, usable, d, float(row["Open"]), atr, stop_d, tgt_d, risk_frac=risk, index=0, time=t)
-                if p is not None:
-                    pos = _pos_dict(p)
-                    self.state["open_meta"] = dict(confidence=conf, exec_by=tag or "organism")
-                    self.state["last_event"] = dict(kind="opened", direction=d, time=str(t), entry=round(p.entry, 2),
-                                                    stop=round(p.stop, 2), target=round(p.target, 2), confidence=conf,
-                                                    exec_by=tag or "organism")
-            self.state["pending"] = None
+                from core.daily_force import opened_on, _ts_day
+                if opened_on(self, _ts_day(t), ignore_pending=True, position=pos):
+                    self.state["pending"] = None          # سهم آن روز قبلاً استفاده شده
+                else:
+                    pend = list(self.state["pending"]) + [None] * 6
+                    d, risk, conf, tag, votes, strategy = pend[:6]
+                    atr = float(atr_prev.loc[t])
+                    usable = min(self.state["equity"], c.capital_cap) if c.capital_cap > 0 else self.state["equity"]
+                    from core.paper import fit_stop
+                    stop_d = atr * oc.stop_atr_mult
+                    tgt_d = stop_d * self.rr if self.fixed_risk_usd else atr * oc.target_atr_mult
+                    stop_d, tgt_d = fit_stop(float(row["Open"]), stop_d, tgt_d, cm)
+                    if self.fixed_risk_usd:
+                        risk = self.fixed_risk_usd / usable if usable > 0 else 0.0
+                    p = open_position(cm, usable, d, float(row["Open"]), atr, stop_d, tgt_d, risk_frac=risk, index=0, time=t)
+                    if p is not None:
+                        pos = _pos_dict(p)
+                        self.state["open_meta"] = dict(confidence=conf, exec_by=tag or "organism",
+                                                        votes=votes or None, strategy=strategy or None)
+                        self.state["last_event"] = dict(kind="opened", direction=d, time=str(t), entry=round(p.entry, 2),
+                                                        stop=round(p.stop, 2), target=round(p.target, 2), confidence=conf,
+                                                        exec_by=tag or "organism")
+                        self._emit_last()
+                    self.state["pending"] = None
+            else:
+                self.state["pending"] = None
             # ۲) گام پوزیشن باز روی همین کندل بسته‌شده
             if pos is not None:
                 P = Position(**pos)
@@ -217,16 +241,23 @@ class LivePaperAccount:
                 a = journal.loc[t, "action"]
             if a not in ("LONG", "SHORT"):
                 continue
+            from core.daily_force import opened_on, _ts_day
+            # ورود واقعی در Open کندل بعد است؛ سهم همان روز برلین نباید دوباره پر شود.
+            nxt = feat.index[feat.index.get_loc(t) + 1] if t != feat.index[-1] else t
+            if opened_on(self, _ts_day(nxt), ignore_pending=True, position=pos):
+                continue
             d = 1 if a == "LONG" else -1
             conf = _conf(journal.loc[t])
             tag = signal_tag if (t == new[-1] and signal is not None) else \
                 (journal.loc[t, "exec_by"] if "exec_by" in journal.columns else None)
             tag = tag or "organism"
+            pre = (self.state.get("nmda_pre") or {}) if t == new[-1] else {}
+            slot = [d, float(min(c.max_risk, c.base_risk)), conf, tag, pre.get("votes"), pre.get("strategy")]
             if pos is None:
-                self.state["pending"] = [d, float(min(c.max_risk, c.base_risk)), conf, tag]
-            elif pos["direction"] != d and tag != "forced":           # اجباری هرگز پوزیشن باز را برنمی‌گرداند
+                self.state["pending"] = slot
+            elif pos["direction"] != d and tag not in ("forced", "daily"):  # اجباری/روزانه پوزیشن باز را برنمی‌گردانند
                 self.state["pending_close"] = True
-                self.state["pending"] = [d, float(min(c.max_risk, c.base_risk)), conf, tag]
+                self.state["pending"] = slot
         self.state["position"] = pos
         self.state["last_bar"] = str(new[-1])
         self.save()

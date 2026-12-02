@@ -72,16 +72,36 @@ def cycle(acc_kw=None, interval="1h", leverage=20.0, db=None, profile=None, mom=
         thr = exec_prob_default(exec_prob)
         action, exec_by = live_action(dec, thr)
         from core.max_wait import WaitParams, apply_max_wait, queue_forced
+        from core.daily_force import LABEL as DAILY_LABEL, apply_daily_cap, apply_daily_force, queue_daily
         wp = wait or WaitParams.from_env(start=thr)
         action, exec_by, forced = apply_max_wait(acc, dec, cfg, action, exec_by, wp)
+        action, exec_by, daily = apply_daily_force(acc, dec, cfg, action, exec_by)
+        action, exec_by, forced, daily = apply_daily_cap(acc, action, exec_by, forced, daily)
+        cdec = dec.confirmed or dec
+        if learner and not forced and not daily and exec_by not in ("forced", "daily"):
+            driven, drive_why = learner.motive(
+                action, cdec.organ_votes, blocked=bool(dec.asleep or dec.risk_state))
+            if driven != action:
+                action, exec_by = driven, "drive"
+            why_drive = drive_why
+        else:
+            why_drive = None
+        acc.state["nmda_pre"] = dict(
+            votes={k: float(v) for k, v in (cdec.organ_votes or {}).items()},
+            strategy=ctx["mind"].active)
         n = acc.update(ctx["feat"], apply_exec_prob(ctx["journal"], thr), not dec.asleep, signal=action,
                        signal_tag=exec_by or None)
-        if forced:
+        if forced and action in ("LONG", "SHORT"):
             queue_forced(acc, cfg, dec, action)            # کندل جدیدی نیامده → ورود در Open کندل بعد
+        if daily and action in ("LONG", "SHORT"):
+            queue_daily(acc, cfg, dec, action)             # معاملهٔ اجباری روزانه — فقط کاغذی
         acc.save()
         why = gate_breakdown(dec, ctx, cfg, raw, profile)
         why.update(action=action, exec_by=exec_by, exec_prob=thr, wait_count=acc.state.get("wait_count", 0),
-                   max_wait=wp.max_wait, wait_floor=wp.floor)
+                   max_wait=wp.max_wait, wait_floor=wp.floor, drive=why_drive)
+        if daily or exec_by == "daily":
+            why["daily"] = True
+            why["daily_label"] = DAILY_LABEL
     why["auto_exec"] = True
     why["last_exec"] = acc.state.get("last_event")
     if learner:

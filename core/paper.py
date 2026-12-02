@@ -54,6 +54,17 @@ class CostModel:
         return 1.0 / self.leverage - self.maintenance
 
 
+def fit_stop(entry, stop_dist, target_dist, cm: CostModel, cushion=0.75):
+    """استاپ را داخل دیوار لیکوئید نگه می‌دارد. اهرم عوض نمی‌شود."""
+    wall = cushion * cm.liq_move * abs(float(entry))
+    stop_dist = float(stop_dist)
+    target_dist = float(target_dist)
+    if stop_dist <= wall or wall <= 0:
+        return stop_dist, target_dist
+    scale = wall / stop_dist
+    return wall, target_dist * scale
+
+
 @dataclass
 class Position:
     direction: int
